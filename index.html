@@ -1,0 +1,265 @@
+const express = require("express")
+const http = require("http")
+const socketio = require("socket.io")
+const bodyParser = require("body-parser")
+const fs = require("fs")
+const XLSX = require("xlsx")
+
+const app = express()
+const server = http.createServer(app)
+const io = socketio(server)
+
+app.use(bodyParser.json())
+
+let onlineUsers = 0
+let activeToken = null
+let expireTime = null
+
+const ADMIN = {
+user:"admin",
+pass:"123456"
+}
+
+function readData(){
+if(!fs.existsSync("data.json")) return []
+return JSON.parse(fs.readFileSync("data.json"))
+}
+
+function saveData(data){
+fs.writeFileSync("data.json",JSON.stringify(data,null,2))
+}
+
+io.on("connection",(socket)=>{
+
+onlineUsers++
+io.emit("online",onlineUsers)
+
+socket.on("disconnect",()=>{
+onlineUsers--
+io.emit("online",onlineUsers)
+})
+
+})
+
+app.get("/",(req,res)=>{
+
+res.send(`
+<h2>Admin Login</h2>
+
+<input id="user" placeholder="user"><br><br>
+<input id="pass" type="password" placeholder="pass"><br><br>
+
+<button onclick="login()">Login</button>
+
+<script>
+
+function login(){
+
+fetch("/login",{
+method:"POST",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({
+user:document.getElementById("user").value,
+pass:document.getElementById("pass").value
+})
+})
+.then(r=>r.json())
+.then(d=>{
+if(d.success){
+window.location="/admin"
+}else{
+alert("Sai tài khoản")
+}
+})
+
+}
+
+</script>
+`)
+})
+
+app.get("/admin",(req,res)=>{
+
+res.send(`
+
+<h2>Admin Panel</h2>
+
+<button onclick="create()">Tạo link điểm danh</button>
+
+<p id="link"></p>
+
+<button onclick="load()">Xem danh sách</button>
+
+<button onclick="exportExcel()">Xuất Excel</button>
+
+<ul id="list"></ul>
+
+<script>
+
+function create(){
+
+fetch("/create-link",{
+method:"POST",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({minutes:5})
+})
+.then(r=>r.json())
+.then(d=>{
+document.getElementById("link").innerText=
+location.origin + d.link
+})
+
+}
+
+function load(){
+
+fetch("/list")
+.then(r=>r.json())
+.then(data=>{
+
+let html=""
+
+data.forEach(i=>{
+html+=\`<li>\${i.name} - \${i.id} - \${i.time}</li>\`
+})
+
+document.getElementById("list").innerHTML=html
+
+})
+
+}
+
+function exportExcel(){
+window.location="/export"
+}
+
+</script>
+
+`)
+})
+
+app.get("/attendance",(req,res)=>{
+
+const token = req.query.token
+
+res.send(`
+
+<h2>Trang điểm danh</h2>
+
+<p>👀 Người đang truy cập: <span id="online">0</span></p>
+
+<input id="name" placeholder="Tên"><br><br>
+<input id="id" placeholder="Mã sinh viên"><br><br>
+
+<button onclick="send()">Điểm danh</button>
+
+<script src="/socket.io/socket.io.js"></script>
+
+<script>
+
+const socket = io()
+
+socket.on("online",(n)=>{
+document.getElementById("online").innerText=n
+})
+
+function send(){
+
+fetch("/submit",{
+method:"POST",
+headers:{"Content-Type":"application/json"},
+body:JSON.stringify({
+name:document.getElementById("name").value,
+id:document.getElementById("id").value,
+token:"${token}"
+})
+})
+.then(r=>r.json())
+.then(d=>{
+alert(d.msg)
+})
+
+}
+
+</script>
+
+`)
+})
+
+app.post("/login",(req,res)=>{
+
+const {user,pass}=req.body
+
+if(user===ADMIN.user && pass===ADMIN.pass){
+res.json({success:true})
+}else{
+res.json({success:false})
+}
+
+})
+
+app.post("/create-link",(req,res)=>{
+
+const {minutes}=req.body
+
+activeToken = Math.random().toString(36).substring(2,8)
+expireTime = Date.now()+minutes*60000
+
+res.json({
+link:\`/attendance?token=\${activeToken}\`
+})
+
+})
+
+app.post("/submit",(req,res)=>{
+
+const {name,id,token}=req.body
+
+if(token!==activeToken){
+return res.json({msg:"Link không hợp lệ"})
+}
+
+if(Date.now()>expireTime){
+return res.json({msg:"Link hết hạn"})
+}
+
+let data = readData()
+
+if(data.find(i=>i.id===id)){
+return res.json({msg:"Bạn đã điểm danh"})
+}
+
+data.push({
+name,
+id,
+time:new Date().toLocaleString()
+})
+
+saveData(data)
+
+res.json({msg:"Điểm danh thành công"})
+
+})
+
+app.get("/list",(req,res)=>{
+res.json(readData())
+})
+
+app.get("/export",(req,res)=>{
+
+const data = readData()
+
+const ws = XLSX.utils.json_to_sheet(data)
+const wb = XLSX.utils.book_new()
+
+XLSX.utils.book_append_sheet(wb,ws,"Attendance")
+
+XLSX.writeFile(wb,"attendance.xlsx")
+
+res.download("attendance.xlsx")
+
+})
+
+server.listen(3000,()=>{
+console.log("Server chạy tại http://localhost:3000")
+})
